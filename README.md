@@ -82,9 +82,11 @@ context's credentials, pin the key by its thumbprint, and pass the set in:
 local raw = shell.run({ "kubectl", "--context", ctx, "get", "--raw", "/openid/v1/jwks" },
   { timeout = "30s", check = true }).stdout
 local set = json.decode(raw)
-assert(jwt.thumbprint(set.keys[1]) == PINNED, "not the expected cluster")
+local pinned = false
+for _, k in ipairs(set.keys) do pinned = pinned or jwt.thumbprint(k) == PINNED end
+assert(pinned, "not the expected cluster")
 jwt.verify(token, { jwks = set, audience = false,
-  claims = { sub = "system:serviceaccount:kube-system:flex-node-system" } })
+  claims = { sub = "system:serviceaccount:kube-system:node-joiner" } })
 ```
 
 ## Stand in for an issuer

@@ -368,6 +368,8 @@ local function verifies(jwk, spec, t)
 	return in_tempdir({ ["pub.pem"] = jwk_to_pem(jwk), ["sig.b64"] = base64.encode(sig) }, function(dir)
 		openssl_ok({ "base64", "-d", "-A", "-in", dir .. "/sig.b64", "-out", dir .. "/sig.bin" }, nil, "decoding the signature")
 		local res = openssl({ "dgst", "-" .. spec.digest, "-verify", dir .. "/pub.pem", "-signature", dir .. "/sig.bin" }, t.signing_input)
+		if res.code == 127 then fail("openssl", "openssl is not on PATH") end
+		-- Any other failure is a signature that does not verify: openssl's wording differs by build.
 		return res:ok()
 	end)
 end
