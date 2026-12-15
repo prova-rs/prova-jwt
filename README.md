@@ -56,6 +56,11 @@ Defaults:
 - `alg: none` is always refused.
 - HS256 is never tried against a key set.
 - `leeway` is 60 seconds.
+- RSA keys under 2048 bits are refused, and so are keys whose `use` isn't `sig`.
+- A list in `claims` means "contains each": `{ groups = { "admin" } }` passes when `"admin"` is
+  anywhere in `groups`.
+- A key set fetched from an issuer is reused for the run. If a token names a `kid` the set lacks,
+  the set is fetched once more, so a key the issuer just rotated in still verifies.
 
 `jwt.decode(token)` reads the header and claims without verifying anything.
 
