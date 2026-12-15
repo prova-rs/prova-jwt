@@ -260,13 +260,17 @@ function M.thumbprint(jwk)
 end
 
 --- A throwaway keypair for `alg`: { alg, private_pem, jwk, jwks }. The JWK's kid is its thumbprint.
-function M.keypair(alg)
+--- opts.bits sets an RSA key's size (default 2048).
+function M.keypair(alg, opts)
 	local spec = ALGS[alg]
 	if not spec or spec.kty == "oct" then fail("keypair", "alg is one of RS256, RS384, RS512, ES256, ES384") end
+	local bits = opts and opts.bits or 2048
+	if spec.kty ~= "RSA" and opts and opts.bits then fail("keypair", "bits applies to RSA keys only") end
+	if math.type(bits) ~= "integer" or bits < 1024 then fail("keypair", "bits is an integer of at least 1024") end
 	return in_tempdir(nil, function(dir)
 		local priv = dir .. "/priv.pem"
 		if spec.kty == "RSA" then
-			openssl_ok({ "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", priv }, nil, "generating an RSA key")
+			openssl_ok({ "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:" .. bits, "-out", priv }, nil, "generating an RSA key")
 		else
 			openssl_ok({ "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:" .. spec.curve,
 				"-pkeyopt", "ec_param_enc:named_curve", "-out", priv }, nil, "generating an EC key")
@@ -324,19 +328,23 @@ local function as_jwks(v, where)
 	return v
 end
 
-local function jwks_at(url, timeout)
+local function jwks_at(url, timeout, refresh)
+	if refresh then key_cache[url] = nil end
 	if not key_cache[url] then key_cache[url] = as_jwks(fetch_json(url, timeout, "keys"), url) end
 	return key_cache[url]
 end
 
---- The JWKS an issuer publishes, found by OIDC discovery.
+--- The JWKS an issuer publishes, found by OIDC discovery. opts.refresh fetches it again.
 function M.keys(issuer, opts)
 	if type(issuer) ~= "string" or not issuer:match("^https?://") then fail("discovery", "an issuer is an http(s) URL") end
 	local timeout = opts and opts.timeout
 	local url = issuer:gsub("/+$", "") .. "/.well-known/openid-configuration"
 	local conf = fetch_json(url, timeout, "discovery")
+	if conf.issuer ~= issuer then
+		fail("discovery", string.format("%s names issuer %s, not %s", url, show(conf.issuer), issuer))
+	end
 	if type(conf.jwks_uri) ~= "string" then fail("discovery", url .. " names no jwks_uri") end
-	return jwks_at(conf.jwks_uri, timeout)
+	return jwks_at(conf.jwks_uri, timeout, opts and opts.refresh)
 end
 
 local function candidates(jwks, kid, alg, spec)
@@ -350,6 +358,9 @@ local function candidates(jwks, kid, alg, spec)
 		end
 	end
 	if #fits == 0 then
+		if named and named.use ~= nil and named.use ~= "sig" then
+			fail("no key", string.format("key %s is for %s, not signatures", tostring(kid), tostring(named.use)))
+		end
 		if named then
 			fail("algorithm", string.format("%s does not fit key %s (%s%s)", alg, tostring(kid), tostring(named.kty),
 				named.alg and (", " .. named.alg) or ""))
@@ -357,6 +368,25 @@ local function candidates(jwks, kid, alg, spec)
 		fail("no key", kid and ("no key with kid " .. tostring(kid)) or ("no key fits " .. alg))
 	end
 	return fits
+end
+
+local MIN_RSA_BITS = 2048
+
+local function rsa_bits(jwk)
+	local n = unsigned(field(jwk, "n"))
+	local top, lead = n:byte(1), 0
+	while top < 0x80 and lead < 8 do
+		top = top * 2
+		lead = lead + 1
+	end
+	return #n * 8 - lead
+end
+
+local function has_kid(jwks, kid)
+	for _, k in ipairs(jwks.keys) do
+		if type(k) == "table" and k.kid == kid then return true end
+	end
+	return false
 end
 
 local function verifies(jwk, spec, t)
@@ -379,12 +409,33 @@ local function list(v)
 	return { v }
 end
 
-local function match(path, want, got)
+local match
+
+-- A list in `claims` means "contains each": every wanted item is somewhere in the claim's list.
+local function contains_each(name, want, got)
+	local items = type(got) == "table" and got or { got }
+	for _, w in ipairs(want) do
+		local found = false
+		for _, g in ipairs(items) do
+			if type(w) == "table" then
+				found = pcall(match, name, w, g)
+			else
+				found = g == w
+			end
+			if found then break end
+		end
+		if not found then fail("claim " .. name, "missing " .. show(w) .. " in " .. show(got)) end
+	end
+end
+
+function match(path, want, got)
 	for k, v in pairs(want) do
 		local name = path == "" and tostring(k) or (path .. "." .. tostring(k))
 		local g = type(got) == "table" and got[k] or nil
 		if g == nil then fail("claim " .. name, "missing") end
-		if type(v) == "table" then
+		if type(v) == "table" and #v > 0 then
+			contains_each(name, v, g)
+		elseif type(v) == "table" then
 			if type(g) ~= "table" then fail("claim " .. name, "expected " .. show(v) .. ", got " .. show(g)) end
 			match(name, v, g)
 		elseif g ~= v then
@@ -424,20 +475,29 @@ function M.verify(token, opts)
 		if not spec then fail("algorithm", alg .. " is not supported") end
 		if spec.kty == "oct" then fail("algorithm", alg .. " is only verified with an explicit secret, never a key set") end
 		if not allowed[alg] then fail("algorithm", alg .. " is not in the allowed algorithms") end
-		local jwks
-		if opts.jwks ~= nil then
-			jwks = as_jwks(opts.jwks, "jwks")
-		elseif opts.jwks_url ~= nil then
-			jwks = jwks_at(opts.jwks_url, opts.timeout)
-		else
-			jwks = M.keys(opts.issuer, { timeout = opts.timeout })
+		local function load(refresh)
+			if opts.jwks ~= nil then return as_jwks(opts.jwks, "jwks"), false end
+			if opts.jwks_url ~= nil then return jwks_at(opts.jwks_url, opts.timeout, refresh), true end
+			return M.keys(opts.issuer, { timeout = opts.timeout, refresh = refresh }), true
 		end
-		local ok = false
+		local jwks, fetched = load(false)
+		-- An issuer that rotated since the set was fetched names a kid it does not have yet: fetch once more.
+		if fetched and t.header.kid ~= nil and not has_kid(jwks, t.header.kid) then jwks = load(true) end
+		-- A weak RSA key is skipped, not fatal: a set may still carry a legacy key beside a strong one.
+		local ok, weak, tried = false, nil, 0
 		for _, k in ipairs(candidates(jwks, t.header.kid, alg, spec)) do
-			if verifies(k, spec, t) then
-				ok = true
-				break
+			if k.kty == "RSA" and rsa_bits(k) < MIN_RSA_BITS then
+				weak = weak or k
+			else
+				tried = tried + 1
+				if verifies(k, spec, t) then
+					ok = true
+					break
+				end
 			end
+		end
+		if not ok and tried == 0 and weak then
+			fail("key", string.format("RSA key %s is %d bits; at least %d are required", tostring(weak.kid), rsa_bits(weak), MIN_RSA_BITS))
 		end
 		if not ok then fail("signature", "it does not verify with the issuer's key") end
 	end

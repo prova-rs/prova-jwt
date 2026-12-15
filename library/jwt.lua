@@ -39,7 +39,7 @@
 ---@field jwks_url? string       fetch the keys from here (once per run)
 ---@field issuer? string         check iss; given alone, find the keys by OIDC discovery
 ---@field secret? string         verify HS256 with this secret (never with a key set)
----@field claims? table          a shape the claims must match
+---@field claims? table          a shape the claims must match; a list means "contains each"
 ---@field algorithms? string[]   allowed algorithms (default RS256, RS384, RS512, ES256, ES384)
 ---@field leeway? integer        seconds of clock skew allowed on exp, nbf and iat (default 60)
 ---@field timeout? string        HTTP timeout for discovery and key fetches (default "30s")
@@ -56,15 +56,17 @@ function jwt.decode(token) end
 
 --- Verify `token` and return its claims. Raises `jwt: <check>: <detail>` on the first failed
 --- check: options, algorithm, no key, signature, expired, not yet valid, issued in the future,
---- issuer, audience, or claim <path>. No error carries the token.
+--- issuer, audience, claim <path>, or key (an RSA key under 2048 bits). No error carries the token.
+--- A fetched key set lacking the token's kid is fetched once more, so a rotated key verifies.
 ---@param token string
 ---@param opts jwt.VerifyOpts
 ---@return table claims
 function jwt.verify(token, opts) end
 
---- The key set an issuer publishes, found through `<issuer>/.well-known/openid-configuration`.
+--- The key set an issuer publishes, found through `<issuer>/.well-known/openid-configuration`,
+--- whose `issuer` must equal `issuer` exactly. Cached per run; `refresh` fetches it again.
 ---@param issuer string
----@param opts? { timeout?: string }
+---@param opts? { timeout?: string, refresh?: boolean }
 ---@return jwt.JWKS
 function jwt.keys(issuer, opts) end
 
@@ -76,6 +78,7 @@ function jwt.thumbprint(jwk) end
 
 --- A throwaway keypair, made by openssl, for tests that stand in for an issuer.
 ---@param alg "RS256"|"RS384"|"RS512"|"ES256"|"ES384"
+---@param opts? { bits?: integer }   RSA key size, at least 1024 (default 2048)
 ---@return jwt.Keypair
 function jwt.keypair(alg) end
 

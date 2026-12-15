@@ -254,7 +254,7 @@ end
 prova.test("an issuer's keys are found by discovery and verify its token", { requires = NEEDS, covers = C .. "discovery" }, function(t)
 	local kp = key("RS256")
 	local m = issuer(t, kp.jwks)
-	t:expect(jwt.keys(m.url .. "/").keys[1].kid):equals(kp.jwk.kid)
+	t:expect(jwt.keys(m.url).keys[1].kid):equals(kp.jwk.kid)
 	local tok = jwt.sign(claims({ iss = m.url }), { key = kp })
 	t:expect(jwt.verify(tok, { issuer = m.url, audience = "a" }).sub):equals("x")
 	refused(t, "issuer", jwt.verify, jwt.sign(claims({ iss = "https://elsewhere.example" }), { key = kp }), { issuer = m.url, audience = "a" })
@@ -362,4 +362,73 @@ prova.test("outside Actions github_actions says so", { covers = C .. "github-act
 	t:expect(ok):is_false()
 	t:expect(tostring(err)):contains("jwt: github_actions: not in GitHub Actions with id-token: write")
 	t:expect(out):equals("")
+end)
+
+prova.test("discovery whose issuer is not the one asked is refused", { covers = C .. "discovery" }, function(t)
+	local m = issuer(t, { keys = {} })
+	t:expect(refused(t, "discovery", jwt.keys, m.url .. "/")):contains("names issuer " .. m.url .. ", not " .. m.url .. "/")
+end)
+
+prova.test("a kid the fetched set lacks fetches the set once more, so a rotated key verifies", { requires = NEEDS, covers = C .. "key-selection" }, function(t)
+	local old, new = jwt.keypair("ES256"), jwt.keypair("ES256")
+	local served = old.jwks
+	local m = http.mock(t)
+	local fetches = 0
+	m:on{ path_matches = "^/" }:reply(function(req)
+		if req.path == "/.well-known/openid-configuration" then
+			return { status = 200, json = { issuer = m.url, jwks_uri = m.url .. "/jwks" } }
+		end
+		fetches = fetches + 1
+		return { status = 200, json = served }
+	end)
+	local function check(kp) return jwt.verify(jwt.sign(claims({ iss = m.url }), { key = kp }), { issuer = m.url, audience = "a" }) end
+	t:expect(check(old).sub):equals("x")
+	t:expect(fetches, "first fetch"):equals(1)
+	served = new.jwks
+	t:expect(check(new).sub, "the rotated key verifies"):equals("x")
+	t:expect(fetches, "one refetch"):equals(2)
+	refused(t, "no key", check, jwt.keypair("ES256"))
+	t:expect(fetches, "one refetch per unknown kid, never a loop"):equals(3)
+end)
+
+prova.test("a key marked for encryption is never used to verify", { requires = NEEDS, covers = C .. "key-selection" }, function(t)
+	local kp = key("RS256")
+	local enc = {}
+	for k, v in pairs(kp.jwk) do enc[k] = v end
+	enc.use = "enc"
+	local tok = jwt.sign(claims(), { key = kp })
+	t:expect(refused(t, "no key", jwt.verify, tok, { jwks = { keys = { enc } }, audience = "a" })):contains("is for enc, not signatures")
+	refused(t, "no key", jwt.verify, jwt.sign(claims(), { key = kp, header = { kid = false } }), { jwks = { keys = { enc } }, audience = "a" })
+end)
+
+prova.test("an oct key in the set never verifies HS256, even when HS256 is allowed", { covers = C .. "hs-secret-only" }, function(t)
+	local set = { keys = { { kty = "oct", kid = "h1", k = b64url("shared-secret"), alg = "HS256" } } }
+	local tok = jwt.sign(claims(), { secret = "shared-secret", header = { kid = "h1" } })
+	refused(t, "algorithm", jwt.verify, tok, { jwks = set, audience = "a", algorithms = { "HS256" } })
+end)
+
+prova.test("lists in claims mean contains each, in any order", { requires = NEEDS, covers = C .. "claims-shape" }, function(t)
+	local kp = key("ES256")
+	local tok = jwt.sign(claims({ groups = { "dev", "admin" }, items = { { name = "a", n = 1 }, { name = "b" } }, role = "ops" }), { key = kp })
+	local function want(shape) return jwt.verify(tok, { jwks = kp.jwks, audience = "a", claims = shape }) end
+	t:expect(want({ groups = { "admin" } }).sub):equals("x")
+	t:expect(want({ groups = { "admin", "dev" } }).sub):equals("x")
+	t:expect(want({ items = { { name = "b" } } }).sub):equals("x")
+	t:expect(want({ role = { "ops" } }).sub, "a single value counts as a one-item list"):equals("x")
+	t:expect(refused(t, "claim groups", want, { groups = { "admin", "ops" } })):contains('claim groups: missing ops in ["dev","admin"]')
+	refused(t, "claim items", want, { items = { { name = "c" } } })
+end)
+
+prova.test("an RSA key under 2048 bits is refused", { requires = NEEDS, covers = C .. "rsa-key-size" }, function(t)
+	local small = jwt.keypair("RS256", { bits = 1024 })
+	local err = refused(t, "key", jwt.verify, jwt.sign(claims(), { key = small }), { jwks = small.jwks, audience = "a" })
+	t:expect(err):contains("is 1024 bits; at least 2048 are required")
+	t:expect(jwt.verify(jwt.sign(claims(), { key = key("RS256") }), { jwks = key("RS256").jwks, audience = "a" }).sub):equals("x")
+	local strong = key("RS256")
+	local unnamed = jwt.sign(claims(), { key = strong, header = { kid = false } })
+	t:expect(jwt.verify(unnamed, { jwks = { keys = { small.jwk, strong.jwk } }, audience = "a" }).sub,
+		"a weak key ahead of a strong one is skipped"):equals("x")
+	refused(t, "key", jwt.verify, jwt.sign(claims(), { key = small, header = { kid = false } }), { jwks = { keys = { small.jwk } }, audience = "a" })
+	refused(t, "keypair", jwt.keypair, "ES256", { bits = 2048 })
+	refused(t, "keypair", jwt.keypair, "RS256", { bits = 512 })
 end)
