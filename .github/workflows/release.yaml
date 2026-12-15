@@ -1,0 +1,38 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: "Type of release to create"
+        required: true
+        default: "minor_release"
+        type: choice
+        options:
+          - "minor_release"
+          - "major_branch"
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+
+      # Tags the next version (per .version-line) and creates the GitHub release, so consumers can pin
+      # `prova-rs/prova-<name>@vX.Y.Z`. Same reusable action archetypes release with.
+      #
+      # PROVA_DISPATCH_TOKEN, not GITHUB_TOKEN: GitHub lets no event created by GITHUB_TOKEN trigger
+      # another workflow, so a release made with it never fires register.yml. The tag push uses the
+      # checkout's own credentials, which is why `contents: write` is still needed.
+      - name: Create Release
+        uses: archetect-actions/repository-release@918142dabd01406fe1d22ec0cad0457930f2c8af # v1
+        with:
+          release_type: ${{ github.event.inputs.release_type }}
+          github_token: ${{ secrets.PROVA_DISPATCH_TOKEN }}
+
