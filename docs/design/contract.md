@@ -110,7 +110,9 @@ names must be somewhere in the claim, in any order, and a single value counts as
 `jwt: claim <path>: expected X, got Y`.
 
 <!-- claim: rsa-key-size -->
-An RSA key under 2048 bits raises `jwt: key` instead of verifying.
+An RSA key under 2048 bits never verifies. It is skipped as a candidate, so a set with a legacy
+weak key beside a strong one still verifies tokens the strong key signed. `jwt: key` is raised only
+when every fitting key is weak, or when the `kid` names a weak one.
 
 ## Where keys come from
 

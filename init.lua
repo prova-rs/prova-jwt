@@ -483,15 +483,21 @@ function M.verify(token, opts)
 		local jwks, fetched = load(false)
 		-- An issuer that rotated since the set was fetched names a kid it does not have yet: fetch once more.
 		if fetched and t.header.kid ~= nil and not has_kid(jwks, t.header.kid) then jwks = load(true) end
-		local ok = false
+		-- A weak RSA key is skipped, not fatal: a set may still carry a legacy key beside a strong one.
+		local ok, weak, tried = false, nil, 0
 		for _, k in ipairs(candidates(jwks, t.header.kid, alg, spec)) do
 			if k.kty == "RSA" and rsa_bits(k) < MIN_RSA_BITS then
-				fail("key", string.format("RSA key %s is %d bits; at least %d are required", tostring(k.kid), rsa_bits(k), MIN_RSA_BITS))
+				weak = weak or k
+			else
+				tried = tried + 1
+				if verifies(k, spec, t) then
+					ok = true
+					break
+				end
 			end
-			if verifies(k, spec, t) then
-				ok = true
-				break
-			end
+		end
+		if not ok and tried == 0 and weak then
+			fail("key", string.format("RSA key %s is %d bits; at least %d are required", tostring(weak.kid), rsa_bits(weak), MIN_RSA_BITS))
 		end
 		if not ok then fail("signature", "it does not verify with the issuer's key") end
 	end

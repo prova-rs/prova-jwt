@@ -424,6 +424,11 @@ prova.test("an RSA key under 2048 bits is refused", { requires = NEEDS, covers =
 	local err = refused(t, "key", jwt.verify, jwt.sign(claims(), { key = small }), { jwks = small.jwks, audience = "a" })
 	t:expect(err):contains("is 1024 bits; at least 2048 are required")
 	t:expect(jwt.verify(jwt.sign(claims(), { key = key("RS256") }), { jwks = key("RS256").jwks, audience = "a" }).sub):equals("x")
+	local strong = key("RS256")
+	local unnamed = jwt.sign(claims(), { key = strong, header = { kid = false } })
+	t:expect(jwt.verify(unnamed, { jwks = { keys = { small.jwk, strong.jwk } }, audience = "a" }).sub,
+		"a weak key ahead of a strong one is skipped"):equals("x")
+	refused(t, "key", jwt.verify, jwt.sign(claims(), { key = small, header = { kid = false } }), { jwks = { keys = { small.jwk } }, audience = "a" })
 	refused(t, "keypair", jwt.keypair, "ES256", { bits = 2048 })
 	refused(t, "keypair", jwt.keypair, "RS256", { bits = 512 })
 end)
