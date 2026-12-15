@@ -142,6 +142,17 @@ prova.test("a header alg its key does not fit, or one not allowed, is refused", 
 	refused(t, "algorithm", jwt.verify, reheaded(rs, "ES256"), { jwks = rs.jwks, audience = "a" })
 	refused(t, "algorithm", jwt.verify, reheaded(es, "ES384"), { jwks = es.jwks, audience = "a" })
 	refused(t, "algorithm", jwt.verify, reheaded(rs, "RS384"), { jwks = rs.jwks, audience = "a" })
+	-- Many issuers publish keys without `alg`; then the key's type alone must refuse the swap.
+	local function bare(kp)
+		local k = {}
+		for name, v in pairs(kp.jwk) do k[name] = v end
+		k.alg = nil
+		return { keys = { k } }
+	end
+	refused(t, "algorithm", jwt.verify, reheaded(rs, "ES256"), { jwks = bare(rs), audience = "a" })
+	refused(t, "algorithm", jwt.verify, reheaded(es, "ES384"), { jwks = bare(es), audience = "a" })
+	refused(t, "algorithm", jwt.verify, reheaded(es, "RS256"), { jwks = bare(es), audience = "a" })
+	t:expect(jwt.verify(jwt.sign(claims(), { key = rs }), { jwks = bare(rs), audience = "a" }).sub, "a bare key still verifies its own alg"):equals("x")
 	refused(t, "algorithm", jwt.verify, jwt.sign(claims(), { key = rs }), { jwks = rs.jwks, audience = "a", algorithms = { "ES256" } })
 	refused(t, "algorithm", jwt.verify, reheaded(rs, "PS256"), { jwks = rs.jwks, audience = "a", algorithms = { "PS256" } })
 end)
