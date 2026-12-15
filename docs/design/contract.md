@@ -43,7 +43,8 @@ A consumer pins a key by its content this way, rather than by the issuer-chosen 
 
 <!-- claim: keypair-sign -->
 `keypair(alg)` makes a throwaway key for RS256, RS384, RS512, ES256 or ES384. It returns `{ alg,
-private_pem, jwk, jwks }`, and the JWK's `kid` is its thumbprint. `sign(claims, { key })` signs
+private_pem, jwk, jwks }`, and the JWK's `kid` is its thumbprint. `keypair(alg, { bits })` sets an
+RSA key's size: at least 1024, and 2048 by default. `sign(claims, { key })` signs
 with it, and `sign(claims, { secret })` signs HS256. Every token `sign` makes verifies against its
 key, whatever the key's integers look like.
 
@@ -81,11 +82,14 @@ A header that names an algorithm its key doesn't fit raises `jwt: algorithm`.
 
 <!-- claim: hs-secret-only -->
 HS256 verifies only against a `secret` passed explicitly. Against a key set it raises `jwt:
-algorithm`, even when signed with the issuer's public key as the secret.
+algorithm`. That holds even when the token is signed with the issuer's public key as the secret,
+and even when the set holds an `oct` key and `algorithms` allows HS256.
 
 <!-- claim: key-selection -->
 A `kid` in the header picks that key from the set. Without one, every key that fits the algorithm
-is tried. A set with no fitting key raises `jwt: no key`.
+is tried. A key whose `use` isn't `sig` is never used, and a set with no fitting key raises `jwt: no
+key`. When a fetched set (`issuer` or `jwks_url`) lacks the token's `kid`, the set is fetched once
+more, so a key the issuer rotated in after the first fetch still verifies.
 
 <!-- claim: time-claims -->
 `exp` is required: a token without one raises `jwt: expired`. It also raises `jwt: expired` once
@@ -101,15 +105,20 @@ string or a list. Otherwise it raises `jwt: audience`.
 
 <!-- claim: claims-shape -->
 `claims` is matched as a shape. Every key it names must be present and equal, nested tables match
-recursively, and claims it doesn't name are ignored. A miss raises `jwt: claim <path>: missing` or
+recursively, and claims it doesn't name are ignored. A list means "contains each": every item it
+names must be somewhere in the claim, in any order, and a single value counts as a one-item list. A miss raises `jwt: claim <path>: missing` or
 `jwt: claim <path>: expected X, got Y`.
+
+<!-- claim: rsa-key-size -->
+An RSA key under 2048 bits raises `jwt: key` instead of verifying.
 
 ## Where keys come from
 
 <!-- claim: discovery -->
 `keys(issuer)` fetches `<issuer>/.well-known/openid-configuration` and then its `jwks_uri`, and
-returns the set. `verify` with `issuer` alone does the same. A non-200 answer, or a document
-without `jwks_uri`, raises `jwt: discovery` naming the URL.
+returns the set. `verify` with `issuer` alone does the same. A non-200 answer, a document whose
+`issuer` isn't exactly the issuer asked (OIDC Discovery §4.3), or one without `jwks_uri` raises
+`jwt: discovery` naming the URL.
 
 <!-- claim: jwks-sources -->
 `jwks_url` is fetched. A `jwks` given as JSON text works the same as a table. A fetched set is
