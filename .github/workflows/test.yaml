@@ -1,0 +1,37 @@
+name: Test
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+permissions:
+  contents: read
+  # The live proof fetches this run's own OIDC token and verifies it.
+  id-token: write
+
+jobs:
+  test:
+    name: Lint & self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # Installs a released prova, puts it on PATH, and runs the suite in prova.toml. The generated
+      # self-test is hermetic; tests you add that provision a real resource gate on `requires` and
+      # skip cleanly here unless you also stand that resource up (Docker is available on the runner).
+      - name: Run the package's self-test
+        uses: prova-rs/run-action@6ebf6901cdee6b5a17402893b618dfc7a4fc27b7 # v1
+
+      # prova is now on PATH — check the package conforms to the namespacing grammar.
+      - name: Lint the package
+        run: prova package lint init.lua
+
+      # The design docs are the spec (docs/design/): every claim there must be proven by a proof that
+      # passed in the run above, and every proof must be backed by a claim. Both read the run record
+      # the self-test step left in .prova/var/.
+      - name: Every claim proven
+        run: prova attest
+
+      - name: Every proof backed by a claim
+        run: prova specs backfill
+

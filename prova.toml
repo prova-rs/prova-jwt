@@ -1,0 +1,22 @@
+# One manifest, two hats: this package exports the `jwt` namespace ([package]) and runs its own
+# proofs (a suite). Author it in init.lua; prove it in proofs/; ship both together.
+[package]
+name        = "jwt"
+description = "JWTs — verify any token from any issuer, assert its claims, never leak it"
+license     = "MIT"
+
+# The range of prova versions this package is built against; a consumer is checked against it.
+[requires]
+prova = ">= 0.30.18"
+
+# Resolve THIS package from its own directory, so the self-tests can `require("jwt")` exactly as a
+# consumer would. A CONSUMER instead pins it by source — a released tag:
+#   jwt = { git = "https://github.com/prova-rs/prova-jwt", tag = "v1" }
+[dependencies]
+jwt = { path = "." }
+
+# The design docs are the spec: each normative sentence in docs/design/ carries a `<!-- claim: id -->`
+# anchor, and each proof names the claims it proves with `covers`.
+[[specs.source]]
+type = "directory"
+path = "docs/design"
